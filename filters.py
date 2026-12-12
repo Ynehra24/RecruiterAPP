@@ -3,6 +3,8 @@ Decides which postings you care about. Edit these lists to change what passes.
 
 A title passes if it matches INCLUDE and does not match EXCLUDE.
 A location passes if its country code is IN or US, or it mentions a known city or country.
+
+Phase 1 complete
 """
 import re
 
