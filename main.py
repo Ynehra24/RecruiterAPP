@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import time
 from datetime import datetime
@@ -33,10 +34,38 @@ def _all_matching_jobs(conn) -> list[dict]:
         "SELECT id, company, title, location, apply_url, description FROM jobs "
         "WHERE closed_at IS NULL ORDER BY first_seen DESC"
     ).fetchall()
-    return [dict(r) for r in rows if matches(r["title"], r["location"], r["description"])]
+    passed: list[dict] = []
+    counts: dict[str, list[int]] = {}  # company -> [total, dropped]
+    for r in rows:
+        comp = r["company"]
+        c = counts.setdefault(comp, [0, 0])
+        c[0] += 1
+        if matches(r["title"], r["location"], r["description"]):
+            passed.append(dict(r))
+        else:
+            c[1] += 1
+    for comp in sorted(counts):
+        total, dropped = counts[comp]
+        log.info("Stage A %s: dropped=%d of %d open (passed=%d)", comp, dropped, total, total - dropped)
+    return passed
 
 
-def poll_once(dry_run: bool = False, rescore: bool = False) -> None:
+def _fetch_one(company: dict) -> tuple[dict, list[dict] | None, Exception | None]:
+    fetch = FETCHERS.get(company["ats"])
+    if fetch is None:
+        return company, None, ValueError(f"unsupported ATS '{company['ats']}'")
+    try:
+        return company, fetch(company["name"], company["token"]), None
+    except Exception as exc:
+        return company, None, exc
+
+
+def poll_once(
+    dry_run: bool = False,
+    rescore: bool = False,
+    fetch_only: bool = False,
+    score_only: bool = False,
+) -> None:
     conn = connect()
     ensure_table(conn)
     closer.ensure_columns(conn)
@@ -52,80 +81,82 @@ def poll_once(dry_run: bool = False, rescore: bool = False) -> None:
     closed_total = reopened_total = 0
 
     try:
-        # 1. Fetch every board, then reconcile open/closed state for that board.
-        for company in COMPANIES:
-            fetch = FETCHERS.get(company["ats"])
-            if fetch is None:
-                log.warning("%s: unsupported ATS '%s', skipping", company["name"], company["ats"])
-                continue
+        # 1. Fetch every board in parallel (one thread per company), then reconcile on the main thread.
+        if not score_only and COMPANIES:
+            with ThreadPoolExecutor(max_workers=len(COMPANIES)) as pool:
+                futures = [pool.submit(_fetch_one, company) for company in COMPANIES]
+                for fut in as_completed(futures):
+                    company, jobs, exc = fut.result()
+                    if exc is not None:
+                        if isinstance(exc, ValueError) and "unsupported ATS" in str(exc):
+                            log.warning("%s: %s, skipping", company["name"], exc)
+                            continue
+                        is_optional = company.get("optional") or company["name"] in OPTIONAL_SOURCES
+                        if is_optional:
+                            log.warning("%s (optional): fetch failed: %s", company["name"], exc)
+                        else:
+                            log.error("%s: fetch failed: %s", company["name"], exc)
+                            failed.append(company["name"])
+                        continue
 
-            try:
-                jobs = fetch(company["name"], company["token"])
-            except Exception as exc:
-                is_optional = company.get("optional") or company["name"] in OPTIONAL_SOURCES
-                if is_optional:
-                    log.warning("%s (optional): fetch failed: %s", company["name"], exc)
-                else:
-                    log.error("%s: fetch failed: %s", company["name"], exc)
-                    failed.append(company["name"])
-                continue
+                    seen_ids: set[str] = set()
+                    for job in jobs:
+                        seen_ids.add(job["id"])
+                        status = upsert(conn, job)
+                        totals[status] += 1
+                        if status == "new" and matches(job["title"], job["location"], job.get("description")):
+                            new_matching.append(job)
 
-            seen_ids: set[str] = set()
-            for job in jobs:
-                seen_ids.add(job["id"])
-                status = upsert(conn, job)
-                totals[status] += 1
-                if status == "new" and matches(job["title"], job["location"], job.get("description")):
-                    new_matching.append(job)
+                    complete = _fetch_is_complete(company, jobs)
+                    if not complete:
+                        log.warning("%s: result may be truncated; not closing any of its postings",
+                                    company["name"])
 
-            complete = _fetch_is_complete(company, jobs)
-            if not complete:
-                log.warning("%s: result may be truncated; not closing any of its postings",
-                            company["name"])
+                    r = closer.reconcile(
+                        conn,
+                        company["name"],
+                        seen_ids,
+                        complete,
+                        ats=company["ats"],
+                        token=company["token"],
+                    )
+                    closed_total += r["closed"]
+                    reopened_total += r["reopened"]
+                    log.info("%s: %d postings fetched", company["name"], len(jobs))
 
-            r = closer.reconcile(
-                conn,
-                company["name"],
-                seen_ids,
-                complete,
-                ats=company["ats"],
-                token=company["token"],
-            )
-            closed_total += r["closed"]
-            reopened_total += r["reopened"]
-            log.info("%s: %d postings fetched", company["name"], len(jobs))
-
-        conn.commit()
+            conn.commit()
 
         # 2. Score open matching postings. Cached scores are reused.
-        results = matcher.score_jobs(conn, _all_matching_jobs(conn), force=rescore)
+        if not fetch_only:
+            results = matcher.score_jobs(conn, _all_matching_jobs(conn), force=rescore)
 
-        new_ids = {j["id"] for j in new_matching}
-        for r in results:
-            if r["id"] in new_ids:
-                elig = "ELIGIBLE" if r.get("eligible") else "INELIGIBLE"
-                print(f"\nSCORED {r['score']:>3} [{elig}]  {r['company']} — {r['title']}")
-                print(f"           {r['fit_summary']}")
-                print(f"           Apply: {r['apply_url']}")
+            new_ids = {j["id"] for j in new_matching}
+            for r in results:
+                if r["id"] in new_ids:
+                    elig = "ELIGIBLE" if r.get("eligible") else "INELIGIBLE"
+                    print(f"\nSCORED {r['score']:>3} [{elig}]  {r['company']} — {r['title']}")
+                    print(f"           {r['fit_summary']}")
+                    print(f"           Apply: {r['apply_url']}")
 
-        # 3. Email job matches.
-        sent = alerts.send_alerts(conn, results, dry_run=dry_run)
-        if sent:
-            verb = "Would email" if dry_run else "Emailed"
-            print(f"\n{verb} {len(sent)} job matches:")
-            for r in sent:
-                print(f"  {r['score']:>3}  {r['company']} — {r['title']}")
+            # 3. Email job matches.
+            sent = alerts.send_alerts(conn, results, dry_run=dry_run)
+            if sent:
+                verb = "Would email" if dry_run else "Emailed"
+                print(f"\n{verb} {len(sent)} job matches:")
+                for r in sent:
+                    print(f"  {r['score']:>3}  {r['company']} — {r['title']}")
 
         # 4. Hackathons.
-        try:
-            hack_sent = hackathons.poll(conn, dry_run=dry_run)
-            if hack_sent:
-                verb = "Would email" if dry_run else "Emailed"
-                print(f"\n{verb} {len(hack_sent)} hackathons:")
-                for h in hack_sent:
-                    print(f"  {h['platform']:<9} {h['title']} — {h['date_text'] or 'dates not listed'}")
-        except Exception:
-            log.exception("Hackathon step failed; job polling continued")
+        if not score_only:
+            try:
+                hack_sent = hackathons.poll(conn, dry_run=dry_run)
+                if hack_sent:
+                    verb = "Would email" if dry_run else "Emailed"
+                    print(f"\n{verb} {len(hack_sent)} hackathons:")
+                    for h in hack_sent:
+                        print(f"  {h['platform']:<9} {h['title']} — {h['date_text'] or 'dates not listed'}")
+            except Exception:
+                log.exception("Hackathon step failed; job polling continued")
 
         # 5. Tracker: read your edits first, then rewrite the file.
         try:
@@ -190,6 +221,10 @@ def main() -> None:
                         help="score and show what would be emailed, but send nothing")
     parser.add_argument("--rescore", action="store_true",
                         help="rescore every open matching job, ignoring the cache (costs API calls)")
+    parser.add_argument("--fetch-only", action="store_true",
+                        help="fetch boards and update tracker without running LLM scoring")
+    parser.add_argument("--score-only", action="store_true",
+                        help="run Stage A/B scoring and alerts on existing DB postings without fetching boards")
     parser.add_argument("--close-report", action="store_true",
                         help="print all postings closed in the last 7 days with their links and exit")
     args = parser.parse_args()
@@ -198,8 +233,16 @@ def main() -> None:
         print_close_report(7)
         return
 
-    if args.once:
-        poll_once(dry_run=args.dry_run, rescore=args.rescore)
+    if args.fetch_only and args.score_only:
+        parser.error("--fetch-only and --score-only cannot be used together")
+
+    if args.once or args.fetch_only or args.score_only:
+        poll_once(
+            dry_run=args.dry_run,
+            rescore=args.rescore,
+            fetch_only=args.fetch_only,
+            score_only=args.score_only,
+        )
     else:
         try:
             poll_forever(args.hours, dry_run=args.dry_run, rescore=args.rescore)

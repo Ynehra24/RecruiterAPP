@@ -5,3 +5,7 @@ __pycache__
 *.db
 *.bak
 *.xlsx
+logs/
+.pytest_cache/
+resume_cache.json
+.DS_Store

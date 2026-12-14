@@ -9,10 +9,11 @@ def test_stage_a_senior_titles_rejected():
         "Principal AI Scientist",
         "Distinguished Engineer",
         "Tech Lead, Software Engineering",
+        "Software Engineer II",
         "Software Engineer III",
         "Data Scientist IV",
     ]:
-        assert not filters.matches(title, "Seattle, WA", "Great new grad role")
+        assert not filters.matches(title, "Bengaluru, India", "Great new grad role")
 
 
 def test_stage_a_entry_level_titles_pass():
@@ -23,7 +24,7 @@ def test_stage_a_entry_level_titles_pass():
         "Software Intern",
         "AI Engineer I",
     ]:
-        assert filters.matches(title, "US, Remote", "0-1 years of experience")
+        assert filters.matches(title, "Bengaluru, India", "0-1 years of experience")
 
 
 def test_stage_a_two_plus_years_rejected():
@@ -34,7 +35,7 @@ def test_stage_a_two_plus_years_rejected():
         "At least 2 years of software engineering experience",
         "<p>Must have <b>5+</b> years experience.</p>",
     ]:
-        assert not filters.matches("Software Engineer", "San Francisco, CA", desc)
+        assert not filters.matches("Software Engineer", "Hyderabad, India", desc)
 
 
 def test_stage_a_one_year_allowance_and_company_tenure_pass():
@@ -48,9 +49,31 @@ def test_stage_a_one_year_allowance_and_company_tenure_pass():
         assert filters.matches("Software Engineer", "Bengaluru, India", desc)
 
 
-def test_stage_a_location():
-    assert filters.matches("Software Engineer", "US, California")
+def test_stage_a_location(monkeypatch):
     assert filters.matches("Software Engineer", "IN, Karnataka")
-    assert filters.matches("Software Engineer", "Pittsburgh, PA")
+    assert filters.matches("Software Engineer", "Bengaluru, India")
+    assert not filters.matches("Software Engineer", "US, California")
+    assert not filters.matches("Software Engineer", "Pittsburgh, PA")
     assert not filters.matches("Software Engineer", "London, UK")
     assert not filters.matches("Software Engineer", None)
+
+    monkeypatch.setattr(filters, "INCLUDE_US_ROLES", True)
+    assert filters.matches("Software Engineer", "US, California")
+    assert filters.matches("Software Engineer", "Pittsburgh, PA")
+
+
+def test_stage_a_clearance_and_years_fixture():
+    fixture_desc = "Active TS/SCI security clearance required. Must have 3+ years of Python experience."
+    assert not filters.matches("Software Engineer", "Bengaluru, India", fixture_desc)
+    assert filters.stage_a_reason("Software Engineer", "Bengaluru, India", fixture_desc) == "clearance_required"
+
+    for text in [
+        "Must hold an active security clearance",
+        "Top Secret clearance required",
+        "Requires Public Trust suitability",
+        "Must be a US Citizen",
+        "No visa sponsorship available",
+    ]:
+        assert not filters.matches("ML Engineer", "Bengaluru, India", text)
+
+    assert not filters.matches("Software Engineer (TS/SCI)", "Bengaluru, India", "Great new grad role")

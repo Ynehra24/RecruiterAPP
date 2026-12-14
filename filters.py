@@ -10,6 +10,8 @@ Stage A (deterministic):
 import html
 import re
 
+from settings import INCLUDE_US_ROLES
+
 INCLUDE_TITLE = re.compile(
     r"\b(machine learning|ml engineer|ml scientist|ml|applied scientist|research scientist|"
     r"research engineer|nlp|llm|deep learning|computer vision|data scientist|data engineer|"
@@ -32,7 +34,16 @@ EXCLUDE_TITLE = re.compile(
 )
 
 SENIOR_TITLE = re.compile(
-    r"\b(senior|sr|staff|principal|distinguished|lead|iii|iv)\b",
+    r"\b(senior|sr|staff|principal|distinguished|lead|ii|iii|iv)\b",
+    re.IGNORECASE,
+)
+
+CLEARANCE_RE = re.compile(
+    r"\b(?:clearance|ts/sci|top\s+secret|public\s+trust|"
+    r"u\.?s\.?\s+citizen(?:ship)?|american\s+citizen(?:ship)?|citizenship\s+required|"
+    r"permanent\s+resident|green\s+card|itar|"
+    r"no\s+(?:visa\s+)?sponsorship|will\s+not\s+sponsor|unable\s+to\s+sponsor|"
+    r"does\s+not\s+sponsor|without\s+sponsorship)\b",
     re.IGNORECASE,
 )
 
@@ -55,15 +66,20 @@ EXPERIENCE_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-COUNTRY_CODES = {"IN", "US"}
+IN_COUNTRY_CODES = {"IN"}
+US_COUNTRY_CODES = {"US"}
 
-LOCATION_KEYWORDS = re.compile(
-    r"india|united states|bengaluru|bangalore|hyderabad|pune|mumbai|chennai|"
-    r"gurugram|gurgaon|noida|delhi|kolkata|"
-    r"san francisco|seattle|new york|boston|austin|pittsburgh|minneapolis|"
+IN_LOCATION_KEYWORDS = re.compile(
+    r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|chennai|"
+    r"gurugram|gurgaon|noida|delhi|kolkata)\b",
+    re.IGNORECASE,
+)
+
+US_LOCATION_KEYWORDS = re.compile(
+    r"\b(?:united states|san francisco|seattle|new york|boston|austin|pittsburgh|minneapolis|"
     r"saint paul|st\. paul|bloomington|charleston|greenville|"
     r"santa clara|mountain view|sunnyvale|redmond|bellevue|palo alto|"
-    r"cupertino|menlo park|chicago|los angeles|san jose",
+    r"cupertino|menlo park|chicago|los angeles|san jose)\b",
     re.IGNORECASE,
 )
 
@@ -72,9 +88,12 @@ def location_ok(location: str | None) -> bool:
     if not location:
         return False
     first_part = location.split(",")[0].strip().upper()
-    if first_part in COUNTRY_CODES:
+    if first_part in IN_COUNTRY_CODES or IN_LOCATION_KEYWORDS.search(location):
         return True
-    return bool(LOCATION_KEYWORDS.search(location))
+    if INCLUDE_US_ROLES:
+        if first_part in US_COUNTRY_CODES or US_LOCATION_KEYWORDS.search(location):
+            return True
+    return False
 
 
 def _is_company_tenure(text: str, start: int, end: int) -> bool:
@@ -102,6 +121,16 @@ def requires_two_plus_years(description: str | None) -> bool:
     return False
 
 
+def requires_clearance(title: str, description: str | None) -> bool:
+    """Return True if title or description mentions security clearance requirements."""
+    if CLEARANCE_RE.search(title or ""):
+        return True
+    if not description:
+        return False
+    plain = re.sub(r"<[^>]+>", " ", html.unescape(description))
+    return bool(CLEARANCE_RE.search(plain))
+
+
 def stage_a_reason(title: str, location: str | None, description: str | None = None) -> str | None:
     """Return None if the posting passes Stage A, or a failure reason string."""
     title = title or ""
@@ -113,6 +142,8 @@ def stage_a_reason(title: str, location: str | None, description: str | None = N
         return "senior_title"
     if not location_ok(location):
         return "location_excluded"
+    if requires_clearance(title, description):
+        return "clearance_required"
     if requires_two_plus_years(description):
         return "requires_2plus_years"
     return None

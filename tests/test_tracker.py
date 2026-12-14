@@ -42,7 +42,7 @@ def test_tracking_merge_across_tabs_all_roles_wins_on_conflict(tmp_path, caplog)
         "id": "greenhouse:stripe:1",
         "company": "Stripe",
         "title": "Software Engineer",
-        "location": "US",
+        "location": "Bengaluru, India",
         "apply_url": "https://example.com/1",
         "description": "New grad role",
     })

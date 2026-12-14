@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
@@ -15,6 +16,7 @@ MAX_OUTPUT_TOKENS = 12000  # reasoning uses a large share before the JSON
 
 # Running totals for per-cycle logging.
 usage = {"calls": 0, "tokens": 0}
+_lock = threading.Lock()
 
 _client = None
 
@@ -25,17 +27,18 @@ class LLMError(Exception):
 
 def _get_client() -> OpenAI:
     global _client
-    if _client is None:
-        if not NVIDIA_API_KEY:
-            raise LLMError("NVIDIA_API_KEY is not set in .env")
-        # max_retries=0: retries are handled below so there is one retry policy.
-        _client = OpenAI(
-            base_url=BASE_URL,
-            api_key=NVIDIA_API_KEY,
-            timeout=REQUEST_TIMEOUT,
-            max_retries=0,
-        )
-    return _client
+    with _lock:
+        if _client is None:
+            if not NVIDIA_API_KEY:
+                raise LLMError("NVIDIA_API_KEY is not set in .env")
+            # max_retries=0: retries are handled below so there is one retry policy.
+            _client = OpenAI(
+                base_url=BASE_URL,
+                api_key=NVIDIA_API_KEY,
+                timeout=REQUEST_TIMEOUT,
+                max_retries=0,
+            )
+        return _client
 
 
 def chat_text(system: str, user: str) -> str:
@@ -73,9 +76,10 @@ def chat_text(system: str, user: str) -> str:
             delay *= 2
             continue
 
-        usage["calls"] += 1
-        if resp.usage and resp.usage.total_tokens:
-            usage["tokens"] += resp.usage.total_tokens
+        with _lock:
+            usage["calls"] += 1
+            if resp.usage and resp.usage.total_tokens:
+                usage["tokens"] += resp.usage.total_tokens
         choice = resp.choices[0]
         text = choice.message.content or ""
         if "{" not in text:

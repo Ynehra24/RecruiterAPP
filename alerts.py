@@ -1,14 +1,27 @@
+from concurrent.futures import ThreadPoolExecutor
 import html
 import logging
+import re
 import smtplib
 import time
 from email.message import EmailMessage
+
+import httpx
 
 from matcher import is_best_fit
 from settings import (ALERT_TO, MATCH_THRESHOLD, MAX_ALERT_ITEMS, SMTP_HOST,
                       SMTP_PASSWORD, SMTP_PORT, SMTP_USER)
 
 log = logging.getLogger("notice-board")
+
+LINK_TIMEOUT = 12
+LINK_HEADERS = {"User-Agent": "Mozilla/5.0"}
+CLOSED_PHRASES = re.compile(
+    r"no longer (accepting|available|open)|position (has been|is) (filled|closed)|"
+    r"job (not found|has closed|is closed)|this job is no longer|posting (is )?closed|"
+    r"we couldn't find that job|sorry,?\s+this job is no longer",
+    re.I,
+)
 
 
 def ensure_table(conn) -> None:
@@ -23,7 +36,9 @@ def select_alerts(conn, results: list[dict]) -> list[dict]:
     already = {r["job_id"] for r in conn.execute("SELECT job_id FROM alerts_sent")}
     picked = [
         r for r in results
-        if is_best_fit(r, MATCH_THRESHOLD) and r["id"] not in already
+        if is_best_fit(r, MATCH_THRESHOLD)
+        and r["id"] not in already
+        and str(r.get("apply_url") or "").startswith(("http://", "https://"))
     ]
     picked.sort(key=lambda r: r.get("fit_score", r.get("score", 0)), reverse=True)
     return picked[:MAX_ALERT_ITEMS]
@@ -60,9 +75,48 @@ def _build_email(matches: list[dict]) -> tuple[str, str, str]:
     return subject, text, html_body
 
 
+def _check_live_url(url: str) -> str:
+    """Return 'live', 'dead', or 'unknown' for a job apply URL."""
+    try:
+        resp = httpx.get(url, follow_redirects=True, timeout=LINK_TIMEOUT, headers=LINK_HEADERS)
+    except httpx.HTTPError as exc:
+        log.warning("Link check network error for %s: %s", url, exc)
+        return "unknown"
+    if resp.status_code in (404, 410):
+        return "dead"
+    if resp.status_code >= 500 or resp.status_code == 429:
+        return "unknown"
+    if CLOSED_PHRASES.search(resp.text[:300000]):
+        return "dead"
+    return "live"
+
+
+def _filter_live_matches(conn, matches: list[dict]) -> list[dict]:
+    """Verify apply URLs before emailing; close dead links in DB and drop them from alerts."""
+    if not matches:
+        return []
+    with ThreadPoolExecutor(max_workers=min(4, len(matches))) as pool:
+        verdicts = list(pool.map(_check_live_url, [m["apply_url"] for m in matches]))
+
+    live: list[dict] = []
+    now = time.time()
+    closed_any = False
+    for m, verdict in zip(matches, verdicts):
+        if verdict == "dead":
+            log.warning("CLOSED (dead link, skipped email) %s — %s | %s",
+                        m["company"], m["title"], m["apply_url"])
+            conn.execute("UPDATE jobs SET closed_at = ? WHERE id = ?", (now, m["id"]))
+            closed_any = True
+        else:
+            live.append(m)
+    if closed_any:
+        conn.commit()
+    return live
+
+
 def send_alerts(conn, results: list[dict], dry_run: bool = False) -> list[dict]:
     """Email one batch for new matches. Returns what was sent (or would be, in dry run)."""
-    matches = select_alerts(conn, results)
+    matches = _filter_live_matches(conn, select_alerts(conn, results))
     if not matches:
         return []
     if dry_run:
