@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Job Notice Board</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">Notice Board</div>
+
+      <nav class="nav-group" aria-label="Main">
+        <button class="nav-item active" data-view="best_fit">
+          <span>Best fit</span>
+          <span class="pill" id="count-best-fit">0</span>
+        </button>
+        <button class="nav-item" data-view="all_roles">
+          <span>All roles</span>
+          <span class="pill" id="count-all-roles">0</span>
+        </button>
+        <button class="nav-item" data-view="hackathons">
+          <span>Hackathons</span>
+          <span class="pill" id="count-hackathons">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section-label">Companies</div>
+      <nav class="nav-group companies-nav" id="companies-nav" aria-label="Companies"></nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item" data-view="settings">
+          <span>Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="page-header">
+        <div>
+          <h1 class="page-title" id="page-title">Best fit</h1>
+          <p class="last-poll" id="last-poll">Last poll: —</p>
+        </div>
+        <div class="header-actions">
+          <input type="search" id="search-input" class="search-input" placeholder="Filter title, company, location..." />
+          <button id="refresh-btn" class="btn">Refresh</button>
+        </div>
+      </header>
+
+      <div id="status-banner" class="banner hidden"></div>
+      <section id="content" class="content"></section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

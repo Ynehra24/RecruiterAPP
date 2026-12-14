@@ -9,3 +9,9 @@ logs/
 .pytest_cache/
 resume_cache.json
 .DS_Store
+build/
+dist/
+*.spec
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/
