@@ -3,3 +3,4 @@ openpyxl>=3.1
 openai>=1.40
 pypdf>=4.0
 python-dotenv>=1.0
+python-dateutil>=2.9

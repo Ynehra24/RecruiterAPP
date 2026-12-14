@@ -1,14 +1,18 @@
 """
-Application tracker: the columns you fill in by hand, stored in the database.
+Application tracker: jobs.xlsx.
 
-Each poll:
-1. Reads your edits from jobs.xlsx back into the database.
-2. Rewrites jobs.xlsx from the database.
+Sheets:
+- "All Roles": open postings passing Stage A (plus tracked closed postings).
+- One tab per company with at least one open posting.
+- "Best Fit": eligible postings with fit_score >= MATCH_THRESHOLD, sorted by score desc.
+- "Hackathons": written by hackathons.py.
 
-Tracking columns (light yellow) survive every run. Job columns (Company, Title,
-Location, Apply link, First seen, Last seen, Job ID) are rewritten each run, so
-don't edit those. Save the file in Excel before the next run.
+Each poll: read edits from every job tab into the database (All Roles wins on conflicts),
+then rewrite the workbook from the database.
 """
+import json
+import logging
+import re
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -19,13 +23,21 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from filters import matches
+from hackathons import SHEET_NAME as HACKATHON_SHEET
+from hackathons import write_sheet as write_hackathon_sheet
+from settings import MATCH_THRESHOLD
+
+log = logging.getLogger("notice-board")
 
 XLSX_PATH = Path(__file__).parent / "jobs.xlsx"
-VALIDATION_ROWS = 2000  # dropdowns and number checks cover this many rows
+VALIDATION_ROWS = 2000
+MAX_TAB_LEN = 31
+INVALID_TAB_CHARS_RE = re.compile(r"[:\\/?*\[\]]")
 
 STATUS_OPTIONS = ["Not Applied", "In progress", "Applied"]
 SELECTION_OPTIONS = ["Yes", "No", "Pending"]
 OFFER_OPTIONS = ["None", "Pending", "Received", "Accepted", "Declined"]
+WRAP_HEADERS = {"Eligibility reason", "Fit summary", "Gaps", "Prep suggestions"}
 
 # (header, database field, column width)
 JOB_COLUMNS = [
@@ -33,6 +45,13 @@ JOB_COLUMNS = [
     ("Title", "title", 55),
     ("Location", "location", 26),
     ("Apply link", "apply_url", 45),
+    ("Listing", "listing_state", 10),
+    ("Eligible", "eligible_label", 10),
+    ("Match score", "score", 12),
+    ("Eligibility reason", "eligibility_reason", 45),
+    ("Fit summary", "fit_summary", 50),
+    ("Gaps", "gaps", 45),
+    ("Prep suggestions", "prep_suggestions", 50),
 ]
 TRACK_COLUMNS = [
     ("Status", "status", 16),
@@ -102,6 +121,14 @@ def _clean(field: str, value):
     return value
 
 
+def _is_meaningful(field: str, value) -> bool:
+    if value is None or value == "":
+        return False
+    if field == "status" and value == "Not Applied":
+        return False
+    return True
+
+
 def _upsert(conn, job_id: str, values: dict, now: float) -> None:
     cols = ", ".join(TRACK_FIELDS)
     placeholders = ", ".join("?" for _ in TRACK_FIELDS)
@@ -115,41 +142,70 @@ def _upsert(conn, job_id: str, values: dict, now: float) -> None:
 
 
 def sync_from_xlsx(conn, path: Path = XLSX_PATH) -> int:
-    """Copy tracking columns from jobs.xlsx into the database. Returns rows read."""
+    """Read tracking columns from every job tab, merge by Job ID, and upsert into DB.
+
+    Non-empty values win. If two tabs disagree on the same job, All Roles wins (with warning).
+    Returns number of unique jobs synced.
+    """
     if not path.exists():
         return 0
 
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
-        rows = wb.active.iter_rows(values_only=True)
-        header = next(rows, None)
-        if not header or "Job ID" not in header:
-            return 0
+        # Process "All Roles" first so it always wins on conflicts.
+        sheet_order = []
+        if "All Roles" in wb.sheetnames:
+            sheet_order.append("All Roles")
+        for name in wb.sheetnames:
+            if name not in ("All Roles", HACKATHON_SHEET):
+                sheet_order.append(name)
 
-        pos = {name: i for i, name in enumerate(header) if name}
-        job_idx = pos["Job ID"]
-        now = time.time()
-        count = 0
+        merged: dict[str, dict[str, tuple[object, str]]] = {}
 
-        for row in rows:
-            job_id = row[job_idx] if job_idx < len(row) else None
-            if not job_id:
+        for sheet_name in sheet_order:
+            ws = wb[sheet_name]
+            rows = ws.iter_rows(values_only=True)
+            header = next(rows, None)
+            if not header or "Job ID" not in header:
                 continue
 
-            values = {}
-            for header_name, field, _ in TRACK_COLUMNS:
-                i = pos.get(header_name)
-                raw = row[i] if i is not None and i < len(row) else None
-                values[field] = _clean(field, raw)
+            pos = {name: i for i, name in enumerate(header) if name}
+            job_idx = pos["Job ID"]
 
+            for row in rows:
+                job_id = row[job_idx] if job_idx < len(row) else None
+                if not job_id:
+                    continue
+                job_id = str(job_id)
+                job_map = merged.setdefault(job_id, {})
+
+                for header_name, field, _ in TRACK_COLUMNS:
+                    i = pos.get(header_name)
+                    raw = row[i] if i is not None and i < len(row) else None
+                    val = _clean(field, raw)
+
+                    if not _is_meaningful(field, val):
+                        continue
+
+                    if field not in job_map:
+                        job_map[field] = (val, sheet_name)
+                    else:
+                        existing_val, existing_sheet = job_map[field]
+                        if existing_val != val:
+                            log.warning(
+                                "Tracker conflict for %s (%s): '%s' has %r, '%s' has %r; keeping '%s'",
+                                job_id, field, existing_sheet, existing_val, sheet_name, val, existing_sheet,
+                            )
+
+        now = time.time()
+        for job_id, job_map in merged.items():
+            values = {f: job_map[f][0] if f in job_map else None for f in TRACK_FIELDS}
             if not values["status"]:
                 values["status"] = "Not Applied"
-
-            _upsert(conn, str(job_id), values, now)
-            count += 1
+            _upsert(conn, job_id, values, now)
 
         conn.commit()
-        return count
+        return len(merged)
     finally:
         wb.close()
 
@@ -189,23 +245,32 @@ def _add_validations(ws) -> None:
     ))
 
 
-def export_xlsx(conn, path: Path = XLSX_PATH) -> int:
-    """Write matching postings and anything you've tracked. Returns the row count."""
-    rows = conn.execute(
-        """SELECT j.id AS job_id, j.company, j.title, j.location, j.apply_url,
-                  j.first_seen, j.last_seen,
-                  a.status, a.selection, a.round_no, a.applied_date, a.portal_link,
-                  a.resume_used, a.offer_status, a.offer_date, a.offer_details, a.notes
-           FROM jobs j
-           LEFT JOIN applications a ON a.job_id = j.id
-           ORDER BY j.first_seen DESC"""
-    ).fetchall()
+def _bullets(items) -> str:
+    try:
+        items = json.loads(items) if isinstance(items, str) else items
+    except (TypeError, json.JSONDecodeError):
+        return ""
+    return "\n".join(f"• {i}" for i in items or [])
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Jobs"
+
+def sanitize_tab_name(name: str, used: set[str]) -> str:
+    """Sanitise and truncate an Excel tab name to <=31 chars, avoiding collisions (case-insensitive)."""
+    cleaned = INVALID_TAB_CHARS_RE.sub("_", (name or "").strip()).strip("'")
+    if not cleaned:
+        cleaned = "Sheet"
+    base = cleaned[:MAX_TAB_LEN].rstrip("'") or "Sheet"
+    candidate = base
+    n = 2
+    while candidate.lower() in used:
+        suffix = f"_{n}"
+        candidate = base[: MAX_TAB_LEN - len(suffix)].rstrip("'") + suffix
+        n += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _write_job_sheet(ws, rows: list[dict]) -> int:
     ws.append(HEADERS)
-
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.fill = HEADER_FILL
@@ -213,31 +278,114 @@ def export_xlsx(conn, path: Path = XLSX_PATH) -> int:
     ws.row_dimensions[1].height = 32
 
     apply_col = HEADERS.index("Apply link") + 1
-    count = 0
-    for r in rows:
-        if not (matches(r["title"], r["location"]) or _is_tracked(r)):
-            continue
-        ws.append([_cell_value(r, field) for _, field, _ in ALL_COLUMNS])
+    for row in rows:
+        ws.append([_cell_value(row, field) for _, field, _ in ALL_COLUMNS])
         link = ws.cell(row=ws.max_row, column=apply_col)
         if link.value:
             link.hyperlink = link.value
             link.font = LINK_FONT
-        count += 1
 
     last_row = max(ws.max_row, 2)
-
     for col_idx, header in enumerate(HEADERS, start=1):
         ws.column_dimensions[get_column_letter(col_idx)].width = ALL_COLUMNS[col_idx - 1][2]
         if header in TRACK_HEADERS:
             for row_idx in range(2, last_row + 1):
                 ws.cell(row=row_idx, column=col_idx).fill = TRACK_FILL
+        if header in WRAP_HEADERS:
+            for row_idx in range(2, last_row + 1):
+                ws.cell(row=row_idx, column=col_idx).alignment = Alignment(
+                    vertical="top", wrap_text=True
+                )
 
     _add_validations(ws)
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{last_row}"
+    ws.column_dimensions[get_column_letter(len(HEADERS))].hidden = True  # Job ID
+    return len(rows)
 
-    # Hide the Job ID column. The sync still reads it.
-    ws.column_dimensions[get_column_letter(len(HEADERS))].hidden = True
+
+def export_xlsx(conn, path: Path = XLSX_PATH) -> int:
+    """Write All Roles, per-company tabs, Best Fit, and Hackathons sheets."""
+    rows = conn.execute(
+        """SELECT j.id AS job_id, j.company, j.title, j.location, j.apply_url, j.description,
+                  j.first_seen, j.last_seen, j.closed_at,
+                  m.score, m.result_json,
+                  a.status, a.selection, a.round_no, a.applied_date, a.portal_link,
+                  a.resume_used, a.offer_status, a.offer_date, a.offer_details, a.notes
+           FROM jobs j
+           LEFT JOIN applications a ON a.job_id = j.id
+           LEFT JOIN matches m ON m.job_id = j.id
+           ORDER BY j.first_seen DESC"""
+    ).fetchall()
+
+    all_roles: list[dict] = []
+    for r in rows:
+        row = dict(r)
+        row["listing_state"] = "Closed" if row["closed_at"] else "Open"
+
+        match = {}
+        if row["result_json"]:
+            try:
+                match = json.loads(row["result_json"])
+            except json.JSONDecodeError:
+                match = {}
+
+        if "eligible" in match:
+            row["eligible_bool"] = bool(match["eligible"])
+            row["eligible_label"] = "Yes" if match["eligible"] else "No"
+            row["eligibility_reason"] = match.get("eligibility_reason", "")
+            row["score"] = match.get("fit_score", row["score"])
+        else:
+            row["eligible_bool"] = None
+            row["eligible_label"] = ""
+            row["eligibility_reason"] = ""
+            row["score"] = None
+
+        row["fit_summary"] = match.get("fit_summary", "")
+        row["gaps"] = _bullets(match.get("gaps"))
+        row["prep_suggestions"] = _bullets(match.get("prep_suggestions"))
+
+        tracked = _is_tracked(row)
+        # Closed postings stay out of the sheet unless tracked.
+        if row["closed_at"] and not tracked:
+            continue
+        if not (matches(row["title"], row["location"], row.get("description")) or tracked):
+            continue
+
+        all_roles.append(row)
+
+    wb = Workbook()
+    used_tabs = {"all roles", "best fit", HACKATHON_SHEET.lower()}
+
+    # 1. All Roles
+    ws_all = wb.active
+    ws_all.title = "All Roles"
+    count = _write_job_sheet(ws_all, all_roles)
+
+    # 2. One tab per company with at least one open posting
+    by_company: dict[str, list[dict]] = {}
+    for row in all_roles:
+        by_company.setdefault(row["company"], []).append(row)
+
+    for company in sorted(by_company):
+        comp_rows = by_company[company]
+        if not any(not r["closed_at"] for r in comp_rows):
+            continue
+        tab_name = sanitize_tab_name(company, used_tabs)
+        ws_comp = wb.create_sheet(tab_name)
+        _write_job_sheet(ws_comp, comp_rows)
+
+    # 3. Best Fit (eligible AND score >= MATCH_THRESHOLD, sorted by score desc)
+    best_fit = [
+        r for r in all_roles
+        if r["eligible_bool"] is True and (r["score"] or 0) >= MATCH_THRESHOLD
+    ]
+    best_fit.sort(key=lambda r: r["score"] or 0, reverse=True)
+    ws_best = wb.create_sheet("Best Fit")
+    _write_job_sheet(ws_best, best_fit)
+
+    # 4. Hackathons
+    write_hackathon_sheet(wb, conn)
 
     wb.save(path)
     return count

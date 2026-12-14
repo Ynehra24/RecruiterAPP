@@ -1,12 +1,18 @@
 import argparse
 import logging
 import time
+from datetime import datetime
 
+import alerts
+import closer
+import hackathons
+import matcher
 from config import COMPANIES
-from fetchers import FETCHERS
+from fetchers import AMAZON_MAX_PAGES, FETCHERS
 from filters import matches
+from settings import OPTIONAL_SOURCES
 from store import connect, upsert
-from tracker import ensure_table, export_xlsx, sync_from_xlsx
+from tracker import XLSX_PATH, ensure_table, export_xlsx, sync_from_xlsx
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("notice-board")
@@ -14,14 +20,39 @@ log = logging.getLogger("notice-board")
 DEFAULT_HOURS = 2
 
 
-def poll_once() -> None:
+def _fetch_is_complete(company: dict, jobs: list[dict]) -> bool:
+    """False when the result may be truncated, so closures are skipped for that board."""
+    if company["ats"] == "amazon":
+        return len(jobs) < AMAZON_MAX_PAGES * 100
+    return True
+
+
+def _all_matching_jobs(conn) -> list[dict]:
+    # Closed postings are never scored or emailed.
+    rows = conn.execute(
+        "SELECT id, company, title, location, apply_url, description FROM jobs "
+        "WHERE closed_at IS NULL ORDER BY first_seen DESC"
+    ).fetchall()
+    return [dict(r) for r in rows if matches(r["title"], r["location"], r["description"])]
+
+
+def poll_once(dry_run: bool = False, rescore: bool = False) -> None:
     conn = connect()
     ensure_table(conn)
+    closer.ensure_columns(conn)
+    matcher.ensure_table(conn)
+    alerts.ensure_table(conn)
+    hackathons.ensure_tables(conn)
+
     totals = {"new": 0, "updated": 0, "unchanged": 0}
-    new_matches = 0
-    failed = []
+    new_matching: list[dict] = []
+    failed: list[str] = []
+    results: list[dict] = []
+    sent: list[dict] = []
+    closed_total = reopened_total = 0
 
     try:
+        # 1. Fetch every board, then reconcile open/closed state for that board.
         for company in COMPANIES:
             fetch = FETCHERS.get(company["ats"])
             if fetch is None:
@@ -31,27 +62,75 @@ def poll_once() -> None:
             try:
                 jobs = fetch(company["name"], company["token"])
             except Exception as exc:
-                log.error("%s: fetch failed: %s", company["name"], exc)
-                failed.append(company["name"])
+                is_optional = company.get("optional") or company["name"] in OPTIONAL_SOURCES
+                if is_optional:
+                    log.warning("%s (optional): fetch failed: %s", company["name"], exc)
+                else:
+                    log.error("%s: fetch failed: %s", company["name"], exc)
+                    failed.append(company["name"])
                 continue
 
+            seen_ids: set[str] = set()
             for job in jobs:
+                seen_ids.add(job["id"])
                 status = upsert(conn, job)
                 totals[status] += 1
+                if status == "new" and matches(job["title"], job["location"], job.get("description")):
+                    new_matching.append(job)
 
-                if status == "new" and matches(job["title"], job["location"]):
-                    new_matches += 1
-                    print(f"\nNEW  {job['company']} — {job['title']}")
-                    print(f"     Location: {job['location'] or 'n/a'}")
-                    print(f"     Apply:    {job['apply_url']}")
+            complete = _fetch_is_complete(company, jobs)
+            if not complete:
+                log.warning("%s: result may be truncated; not closing any of its postings",
+                            company["name"])
 
+            r = closer.reconcile(
+                conn,
+                company["name"],
+                seen_ids,
+                complete,
+                ats=company["ats"],
+                token=company["token"],
+            )
+            closed_total += r["closed"]
+            reopened_total += r["reopened"]
             log.info("%s: %d postings fetched", company["name"], len(jobs))
 
         conn.commit()
 
+        # 2. Score open matching postings. Cached scores are reused.
+        results = matcher.score_jobs(conn, _all_matching_jobs(conn), force=rescore)
+
+        new_ids = {j["id"] for j in new_matching}
+        for r in results:
+            if r["id"] in new_ids:
+                elig = "ELIGIBLE" if r.get("eligible") else "INELIGIBLE"
+                print(f"\nSCORED {r['score']:>3} [{elig}]  {r['company']} — {r['title']}")
+                print(f"           {r['fit_summary']}")
+                print(f"           Apply: {r['apply_url']}")
+
+        # 3. Email job matches.
+        sent = alerts.send_alerts(conn, results, dry_run=dry_run)
+        if sent:
+            verb = "Would email" if dry_run else "Emailed"
+            print(f"\n{verb} {len(sent)} job matches:")
+            for r in sent:
+                print(f"  {r['score']:>3}  {r['company']} — {r['title']}")
+
+        # 4. Hackathons.
         try:
-            # Read your edits first, so the export doesn't overwrite them.
-            picked_up = sync_from_xlsx(conn)
+            hack_sent = hackathons.poll(conn, dry_run=dry_run)
+            if hack_sent:
+                verb = "Would email" if dry_run else "Emailed"
+                print(f"\n{verb} {len(hack_sent)} hackathons:")
+                for h in hack_sent:
+                    print(f"  {h['platform']:<9} {h['title']} — {h['date_text'] or 'dates not listed'}")
+        except Exception:
+            log.exception("Hackathon step failed; job polling continued")
+
+        # 5. Tracker: read your edits first, then rewrite the file.
+        try:
+            picked_up = sync_from_xlsx(conn, XLSX_PATH)
+            hackathons.sync_from_sheet(conn, XLSX_PATH)
             if picked_up:
                 log.info("Read %d tracker rows back from jobs.xlsx", picked_up)
             saved = export_xlsx(conn)
@@ -65,18 +144,20 @@ def poll_once() -> None:
         conn.close()
 
     log.info(
-        "Cycle done. new=%d (matching=%d) updated=%d unchanged=%d failed=%d",
-        totals["new"], new_matches, totals["updated"], totals["unchanged"], len(failed),
+        "Cycle done. new=%d (matching=%d, scored=%d, emailed=%d) updated=%d unchanged=%d "
+        "closed=%d reopened=%d failed=%d",
+        totals["new"], len(new_matching), len(results), len(sent),
+        totals["updated"], totals["unchanged"], closed_total, reopened_total, len(failed),
     )
 
 
-def poll_forever(hours: float) -> None:
+def poll_forever(hours: float, dry_run: bool, rescore: bool) -> None:
     interval = hours * 3600
     log.info("Polling %d boards every %.1f hours. Ctrl+C to stop.", len(COMPANIES), hours)
     while True:
         started = time.time()
         try:
-            poll_once()
+            poll_once(dry_run=dry_run, rescore=rescore)
         except Exception:
             log.exception("Cycle crashed; will retry on the next interval")
         sleep_for = max(0, interval - (time.time() - started))
@@ -84,18 +165,44 @@ def poll_forever(hours: float) -> None:
         time.sleep(sleep_for)
 
 
+def print_close_report(days: int = 7) -> None:
+    conn = connect()
+    closer.ensure_columns(conn)
+    try:
+        rows = closer.recent_closures(conn, days=days)
+    finally:
+        conn.close()
+    if not rows:
+        print(f"No postings closed in the last {days} days.")
+        return
+    print(f"Closed postings in the last {days} days ({len(rows)}):")
+    for r in rows:
+        when = datetime.fromtimestamp(r["closed_at"]).strftime("%Y-%m-%d %H:%M")
+        print(f"  [{when}] {r['company']} — {r['title']} | {r['apply_url'] or ''}")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Poll job boards for new postings.")
+    parser = argparse.ArgumentParser(description="Poll job boards and hackathons, score matches, and alert.")
     parser.add_argument("--once", action="store_true", help="run one cycle and exit")
     parser.add_argument("--hours", type=float, default=DEFAULT_HOURS,
                         help="hours between polls (default: %(default)s)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="score and show what would be emailed, but send nothing")
+    parser.add_argument("--rescore", action="store_true",
+                        help="rescore every open matching job, ignoring the cache (costs API calls)")
+    parser.add_argument("--close-report", action="store_true",
+                        help="print all postings closed in the last 7 days with their links and exit")
     args = parser.parse_args()
 
+    if args.close_report:
+        print_close_report(7)
+        return
+
     if args.once:
-        poll_once()
+        poll_once(dry_run=args.dry_run, rescore=args.rescore)
     else:
         try:
-            poll_forever(args.hours)
+            poll_forever(args.hours, dry_run=args.dry_run, rescore=args.rescore)
         except KeyboardInterrupt:
             log.info("Stopped.")
 

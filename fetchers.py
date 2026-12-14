@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 import httpx
 
 TIMEOUT = 20
-AMAZON_MAX_PAGES = 20   # 20 pages x 100 = up to 2000 postings per run
+AMAZON_MAX_PAGES = 120   # 20 pages x 100 = up to 2000 postings per run
 WORKDAY_PAGE_SIZE = 20  # Workday's maximum page size
 
 
@@ -153,7 +153,7 @@ def fetch_recruitee(company: str, token: str) -> list[dict]:
 
 WORKDAY_DELAY = 1.5      # seconds between page requests
 WORKDAY_RETRIES = 4
-WORKDAY_BACKOFF = 10     # seconds; doubles on each retry
+WORKDAY_BACKOFF = 30     # seconds; doubles on each retry
 
 
 def _workday_post(url: str, body: dict) -> dict:
@@ -164,7 +164,11 @@ def _workday_post(url: str, body: dict) -> dict:
         if resp.status_code in (429, 500, 502, 503, 504):
             if attempt == WORKDAY_RETRIES:
                 resp.raise_for_status()
-            time.sleep(delay)
+            retry_after = resp.headers.get("Retry-After")
+            wait = delay
+            if retry_after and retry_after.isdigit():
+                wait = max(delay, int(retry_after))
+            time.sleep(wait)
             delay *= 2
             continue
         resp.raise_for_status()

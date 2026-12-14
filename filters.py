@@ -1,26 +1,60 @@
 """
 Decides which postings you care about. Edit these lists to change what passes.
 
-A title passes if it matches INCLUDE and does not match EXCLUDE.
-A location passes if its country code is IN or US, or it mentions a known city or country.
-
-Phase 1 complete
+Stage A (deterministic):
+- Title must match INCLUDE_TITLE and not match EXCLUDE_TITLE.
+- Title must not contain senior/staff/principal/distinguished/lead/iii/iv.
+- Description must not require 2 or more years of experience.
+- Location must pass location_ok.
 """
+import html
 import re
 
 INCLUDE_TITLE = re.compile(
-    r"\b(engineer\w*|scientist|machine learning|ml|ai|nlp|llm|data|software|"
-    r"research\w*|developer|intern|student|applied)\b",
+    r"\b(machine learning|ml engineer|ml scientist|ml|applied scientist|research scientist|"
+    r"research engineer|nlp|llm|deep learning|computer vision|data scientist|data engineer|"
+    r"software engineer|software engineering|software development engineer|software dev engineer|"
+    r"sde|software developer|ai engineer|ai scientist|ai architect|solutions architect|"
+    r"solutions engineer|forward deployed engineer|developer advocate|developer relations|"
+    r"customer engineer|(software|ml|ai|data|research|applied) intern)\b",
     re.IGNORECASE,
 )
 
 EXCLUDE_TITLE = re.compile(
-    r"\b(technician|recruiter|counsel|sales|manager|director|head|vp|lead|"
-    r"designer|associate|specialist|coordinator|mechanic|analyst|advisor)\b",
+    r"\b(hardware|mechanical|electrical|avionics|controls?|commissioning|safety|construction|"
+    r"technician|network|manufacturing|quality|test|sdet|satellite|installation|data center|"
+    r"operations|sales|recruiter|counsel|manager|director|head|vp|lead|designer|associate|"
+    r"specialist|coordinator|analyst|advisor|product|program|account|fauna|leo|prime air|"
+    r"asic|soc|silicon|firmware|embedded|layout|packaging|integrity|validation|fpga|pcb|"
+    r"business developer|assistant|animator|salesforce|sap|hr|human resources|strategist|"
+    r"mba|bus)\b",
     re.IGNORECASE,
 )
 
-# Amazon-style locations start with a country code, e.g. "IN, KA, Bengaluru".
+SENIOR_TITLE = re.compile(
+    r"\b(senior|sr|staff|principal|distinguished|lead|iii|iv)\b",
+    re.IGNORECASE,
+)
+
+YEARS_RE = re.compile(
+    r"\b(\d+)\s*\+?\s*(?:years?|yrs?)\b"
+    r"|\b(?:minimum\s+of|at\s+least)\s+(\d+)\s*(?:\+?\s*(?:years?|yrs?)|(?=\s*(?:$|[,.;:!?)]|\bof\s+experience\b|\bexperience\b)))",
+    re.IGNORECASE,
+)
+
+TENURE_SUFFIX_RE = re.compile(
+    r"^\s*(?:in\s+business|of\s+(?:history|heritage|excellence|innovation|serving|helping|delivering|success|growth)|ago\b|old\b)",
+    re.IGNORECASE,
+)
+TENURE_CONTEXT_RE = re.compile(
+    r"\b(?:in\s+business|of\s+history|serving\s+(?:customers|clients)|we\s+have\s+been|our\s+company|founded|established|celebrating)\b",
+    re.IGNORECASE,
+)
+EXPERIENCE_CONTEXT_RE = re.compile(
+    r"\b(?:experience|exp|background|proficiency|working\s+with|hands[- ]on)\b",
+    re.IGNORECASE,
+)
+
 COUNTRY_CODES = {"IN", "US"}
 
 LOCATION_KEYWORDS = re.compile(
@@ -43,10 +77,46 @@ def location_ok(location: str | None) -> bool:
     return bool(LOCATION_KEYWORDS.search(location))
 
 
-def matches(title: str, location: str | None) -> bool:
+def _is_company_tenure(text: str, start: int, end: int) -> bool:
+    after = text[end : end + 50]
+    if TENURE_SUFFIX_RE.match(after):
+        return True
+    window = text[max(0, start - 50) : min(len(text), end + 50)]
+    if TENURE_CONTEXT_RE.search(window) and not EXPERIENCE_CONTEXT_RE.search(window):
+        return True
+    return False
+
+
+def requires_two_plus_years(description: str | None) -> bool:
+    """Return True if the description appears to require 2 or more years of experience."""
+    if not description:
+        return False
+    plain = re.sub(r"<[^>]+>", " ", html.unescape(description))
+    plain = re.sub(r"\s+", " ", plain)
+    for m in YEARS_RE.finditer(plain):
+        num_str = m.group(1) or m.group(2)
+        if not num_str:
+            continue
+        if int(num_str) >= 2 and not _is_company_tenure(plain, m.start(), m.end()):
+            return True
+    return False
+
+
+def stage_a_reason(title: str, location: str | None, description: str | None = None) -> str | None:
+    """Return None if the posting passes Stage A, or a failure reason string."""
     title = title or ""
     if not INCLUDE_TITLE.search(title):
-        return False
+        return "title_not_included"
     if EXCLUDE_TITLE.search(title):
-        return False
-    return location_ok(location)
+        return "title_excluded"
+    if SENIOR_TITLE.search(title):
+        return "senior_title"
+    if not location_ok(location):
+        return "location_excluded"
+    if requires_two_plus_years(description):
+        return "requires_2plus_years"
+    return None
+
+
+def matches(title: str, location: str | None, description: str | None = None) -> bool:
+    return stage_a_reason(title, location, description) is None
