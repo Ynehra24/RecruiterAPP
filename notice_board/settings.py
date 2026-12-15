@@ -3,7 +3,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).parent / ".env")
+from notice_board import ROOT_DIR
+
+load_dotenv(ROOT_DIR / ".env")
 
 
 def _int(key: str, default: int) -> int:
@@ -43,6 +45,7 @@ NEXUS_MIN_SCORE = _int("NEXUS_MIN_SCORE", 35)
 MAX_ALERT_ITEMS = _int("MAX_ALERT_ITEMS", 25)
 MODEL_DELAY = _float("MODEL_DELAY", 1.0)
 INCLUDE_US_ROLES = os.environ.get("INCLUDE_US_ROLES", "").strip().lower() in ("1", "true", "yes")
+INCLUDE_EUROPE_ROLES = os.environ.get("INCLUDE_EUROPE_ROLES", "true").strip().lower() in ("1", "true", "yes")
 
 # Optional job board sources (failures do not count as pipeline errors)
 _raw_optional = os.environ.get("OPTIONAL_SOURCES", "Medtronic")

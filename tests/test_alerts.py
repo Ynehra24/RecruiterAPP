@@ -1,9 +1,7 @@
 import sqlite3
 from types import SimpleNamespace
 
-import alerts
-import closer
-import store
+from notice_board import alerts, closer, store
 
 
 def test_dead_link_skipped_and_closed_in_db(monkeypatch):

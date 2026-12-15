@@ -4,10 +4,14 @@ Run from the notice_board folder:
     python test_model.py
 """
 import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from openai import OpenAI
 
-from settings import NVIDIA_API_KEY, NVIDIA_MODEL
+from notice_board.settings import NVIDIA_API_KEY, NVIDIA_MODEL
 
 BASE_URL = "https://integrate.api.nvidia.com/v1"
 

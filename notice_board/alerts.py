@@ -8,8 +8,8 @@ from email.message import EmailMessage
 
 import httpx
 
-from matcher import is_best_fit
-from settings import (ALERT_TO, MATCH_THRESHOLD, MAX_ALERT_ITEMS, SMTP_HOST,
+from notice_board.matcher import is_best_fit
+from notice_board.settings import (ALERT_TO, MATCH_THRESHOLD, MAX_ALERT_ITEMS, SMTP_HOST,
                       SMTP_PASSWORD, SMTP_PORT, SMTP_USER)
 
 log = logging.getLogger("notice-board")

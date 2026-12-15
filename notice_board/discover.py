@@ -8,6 +8,7 @@ Run from the notice_board folder:
 A board only counts as found if it returns at least one posting.
 Read-only requests only.
 """
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
@@ -20,8 +21,8 @@ from xml.etree import ElementTree
 import httpx
 
 CONFIG_PATH = Path(__file__).parent / "config.py"
-TIMEOUT = 12
-DELAY_SECONDS = 0.3  # be polite to public endpoints
+TIMEOUT = 10
+DELAY_SECONDS = 0.05  # be polite to public endpoints
 
 SEED = [
     # ---- India HQ / India-heavy tech ----
@@ -32,6 +33,47 @@ SEED = [
     "Mindtickle", "Icertis", "Innovaccer", "Hasura", "BrowserStack", "Atlan",
     "Sprinto", "InMobi", "Tekion", "Ather Energy", "Ultrahuman", "Fractal Analytics",
     "LatentView Analytics", "Mu Sigma", "Infosys", "Wipro", "HCLTech", "Tech Mahindra",
+    "Paytm", "Delhivery", "Udaan", "ShareChat", "Glance", "MoEngage", "CleverTap",
+    "Gupshup", "Darwinbox", "Whatfix", "HighRadius", "CommerceIQ", "Hevo Data",
+    "Scrut", "Cars24", "Spinny", "Urban Company", "Policybazaar", "Pine Labs",
+    "Juspay", "Cashfree", "Setu", "Fi Money", "Jupiter", "Slice", "Plum",
+    "Khatabook", "Shadowfax", "Porter", "Shipsy", "FarEye", "Locus",
+    "Uniphore", "Haptik", "Kore.ai", "Amagi", "Kissflow", "Zoho", "Kula",
+    "Perfios", "Acko", "Digit Insurance", "Pristyn Care", "Cult.fit", "MPL",
+    "CoinDCX", "CoinSwitch", "Polygon", "DeHaat", "Ninjacart", "Zetwerk",
+    "Moglix", "OfBusiness", "Infra.Market", "NoBroker", "Livspace", "Oyo",
+    "MakeMyTrip", "ClearTax", "Signzy", "Bureau", "HyperVerge", "Niyo",
+    "FamPay", "Smallcase", "Upstox", "Angel One", "Darwinbox",
+
+    # ---- Global MNCs with major India + Europe engineering hubs ----
+    "Amazon", "Google", "Microsoft", "Apple", "Meta", "NVIDIA",
+    "Atlassian", "Databricks", "Snowflake", "Confluent", "Rubrik", "Cohesity",
+    "Nutanix", "CrowdStrike", "Palo Alto Networks", "ServiceNow", "Adobe",
+    "Salesforce", "Uber", "Intuit", "Cisco", "PayPal", "Mastercard", "Visa",
+    "Goldman Sachs", "JPMorgan", "Qualcomm", "ARM", "SAP",
+
+    # ---- Scandinavia & Nordics (Primary Europe) ----
+    # Sweden
+    "Spotify", "Klarna", "King", "Mojang", "Truecaller", "Sinch", "Kry",
+    "Voi", "Epidemic Sound", "Einride", "Sana Labs", "Lovable", "Recorded Future",
+    "Tink", "Trustly", "Polestar", "Volvo Cars", "Ericsson", "Meltwater",
+    "Mentimeter", "Funnel", "Detectify", "Tibber", "Storytel", "Paradox Interactive",
+    # Denmark
+    "Pleo", "Too Good To Go", "Unity", "Templafy", "Corti", "Podimo",
+    "Lunar", "Shape", "Veo", "Maersk", "Trustpilot", "Zendesk",
+    # Norway
+    "Kahoot", "Oda", "Remarkable", "Cognite", "Dune Analytics", "Gelato",
+    "Sanity", "Whereby", "AutoStore", "Schibsted", "Vipps",
+    # Finland
+    "Wolt", "Supercell", "Rovio", "Oura", "Aiven", "Smartly.io",
+    "RELEX Solutions", "Iceye", "Varjo", "Nokia", "Silo AI",
+
+    # ---- Broader Europe ----
+    "Mistral AI", "Hugging Face", "DeepL", "Celonis", "N26", "Personio",
+    "Helsing", "Zalando", "Delivery Hero", "Adyen", "Booking.com", "Revolut",
+    "Monzo", "Wise", "Deliveroo", "Checkout.com", "Wayve", "Synthesia",
+    "ElevenLabs", "JetBrains", "Bolt", "Pipedrive", "Glovo", "BlaBlaCar",
+    "Alan", "Qonto", "Doctolib", "Contentsquare", "Aircall", "Dataiku",
 
     # ---- Pittsburgh, PA ----
     "Duolingo", "Aurora Innovation", "Skild AI", "Gecko Robotics", "Petuum",
@@ -46,9 +88,6 @@ SEED = [
     # ---- South Carolina ----
     "Blackbaud", "Benefitfocus", "Sonoco", "Michelin North America",
     "Prisma Health", "Boeing South Carolina",
-
-    # ---- Big tech ----
-    "Amazon", "Google", "Microsoft", "Apple", "Meta", "NVIDIA",
 ]
 
 # Slug guesses for companies whose board name doesn't match their name.
@@ -61,6 +100,22 @@ OVERRIDES = {
     "Fractal Analytics": ["fractal", "fractalanalytics"],
     "LatentView Analytics": ["latentview", "latentviewanalytics"],
     "PhysicsWallah": ["physicswallah", "pw"],
+    "Urban Company": ["urbancompany", "urbanclap"],
+    "Pine Labs": ["pinelabs", "pine-labs"],
+    "Fi Money": ["fimoney", "fi", "epifi"],
+    "Kore.ai": ["koreai", "kore"],
+    "Hevo Data": ["hevodata", "hevo"],
+    "Smartly.io": ["smartlyio", "smartly"],
+    "RELEX Solutions": ["relexsolutions", "relex"],
+    "Checkout.com": ["checkoutcom", "checkout"],
+    "Booking.com": ["booking", "bookingcom"],
+    "Mistral AI": ["mistral", "mistralai"],
+    "Hugging Face": ["huggingface"],
+    "Sana Labs": ["sanalabs", "sana"],
+    "Too Good To Go": ["toogoodtogo"],
+    "Epidemic Sound": ["epidemicsound"],
+    "Recorded Future": ["recordedfuture"],
+    "Dune Analytics": ["dune", "duneanalytics"],
     "Skild AI": ["skildai", "skild-ai"],
     "Aurora Innovation": ["aurora", "aurorainnovation"],
     "UnitedHealth Group": ["unitedhealthgroup", "unitedhealth"],
@@ -141,7 +196,17 @@ def probe_smartrecruiters(slug):
 
 
 def probe_workable(slug):
-    return _count(_get_json(f"https://apply.workable.com/api/v1/widget/accounts/{slug}"), "jobs")
+    c = _count(_get_json(f"https://apply.workable.com/api/v1/widget/accounts/{slug}"), "jobs")
+    if c:
+        return c
+    return _count(
+        _get_json(
+            f"https://apply.workable.com/api/v3/accounts/{slug}/jobs",
+            method="POST",
+            body={"query": "", "location": [], "department": [], "worktype": []},
+        ),
+        "results",
+    )
 
 
 def probe_recruitee(slug):
@@ -153,7 +218,33 @@ def probe_bamboohr(slug):
 
 
 def probe_personio(slug):
-    return _personio_count(f"https://{slug}.jobs.personio.de/xml")
+    return _personio_count(f"https://{slug}.jobs.personio.de/xml") or _personio_count(
+        f"https://{slug}.jobs.personio.com/xml"
+    )
+
+
+def probe_teamtailor(slug):
+    try:
+        resp = httpx.get(f"https://{slug}.teamtailor.com/jobs.rss", timeout=TIMEOUT, follow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        root = ElementTree.fromstring(resp.content)
+        return len(root.findall(".//item")) or None
+    except (httpx.HTTPError, ElementTree.ParseError):
+        return None
+
+
+def probe_pinpoint(slug):
+    return _count(_get_json(f"https://{slug}.pinpointhq.com/postings.json"), "data")
+
+
+def probe_rippling(slug):
+    data = _get_json(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs")
+    return _count(data) if isinstance(data, list) else _count(data, "jobs")
+
+
+def probe_dover(slug):
+    return _count(_get_json(f"https://app.dover.com/api/v1/careers-page/{slug}/jobs"), "results")
 
 
 PROBES = [
@@ -162,6 +253,10 @@ PROBES = [
     ("ashby", probe_ashby),
     ("smartrecruiters", probe_smartrecruiters),
     ("workable", probe_workable),
+    ("teamtailor", probe_teamtailor),
+    ("pinpoint", probe_pinpoint),
+    ("rippling", probe_rippling),
+    ("dover", probe_dover),
     ("recruitee", probe_recruitee),
     ("bamboohr", probe_bamboohr),
     ("personio", probe_personio),
@@ -302,7 +397,7 @@ def write_config(entries: list[dict]) -> None:
 def main() -> None:
     refresh = "--refresh" in sys.argv
 
-    import config  # current state of config.py
+    from notice_board import config  # current state of config.py
 
     # Keep existing entries; drop placeholders from the starter file.
     results = {
@@ -312,6 +407,7 @@ def main() -> None:
     existing_names = set(results)
 
     found, missed = [], []
+    to_probe = []
     for name in SEED:
         if name in existing_names and not refresh:
             continue
@@ -319,16 +415,26 @@ def main() -> None:
             print(f"Skipping {name}: {SKIPPED_PROBES[name]}")
             missed.append(name)
             continue
+        if name not in to_probe:
+            to_probe.append(name)
 
-        print(f"Probing {name}...", end=" ", flush=True)
-        entry = find_board(name)
-        if entry:
-            print(f"found {entry['ats']}/{entry['token']} ({entry['jobs']} jobs)")
-            results[name] = {k: entry[k] for k in ("name", "ats", "token")}
-            found.append(f"{name} -> {entry['ats']}/{entry['token']} ({entry['jobs']} jobs)")
-        else:
-            print("not found")
-            missed.append(name)
+    print(f"Probing {len(to_probe)} companies...")
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futs = {pool.submit(find_board, name): name for name in to_probe}
+        for fut in as_completed(futs):
+            name = futs[fut]
+            try:
+                entry = fut.result()
+            except Exception as exc:
+                print(f"Error probing {name}: {exc}")
+                missed.append(name)
+                continue
+            if entry:
+                print(f"Found {name}: {entry['ats']}/{entry['token']} ({entry['jobs']} jobs)", flush=True)
+                results[name] = {k: entry[k] for k in ("name", "ats", "token")}
+                found.append(f"{name} -> {entry['ats']}/{entry['token']} ({entry['jobs']} jobs)")
+            else:
+                missed.append(name)
 
     if found:
         write_config(list(results.values()))

@@ -3,7 +3,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "jobs.db"
+from notice_board import ROOT_DIR
+
+DB_PATH = ROOT_DIR / "jobs.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (

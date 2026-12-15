@@ -8,7 +8,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/yatharthnehva/RecruiterAPP/run_poller.sh</string>
+        <string>/Users/yatharthnehva/RecruiterAPP/scripts/run_poller.sh</string>
     </array>
 
     <key>RunAtLoad</key>

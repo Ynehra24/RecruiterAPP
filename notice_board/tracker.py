@@ -22,14 +22,15 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from filters import matches
-from hackathons import SHEET_NAME as HACKATHON_SHEET
-from hackathons import write_sheet as write_hackathon_sheet
-from settings import MATCH_THRESHOLD
+from notice_board import ROOT_DIR
+from notice_board.filters import matches
+from notice_board.hackathons import SHEET_NAME as HACKATHON_SHEET
+from notice_board.hackathons import write_sheet as write_hackathon_sheet
+from notice_board.settings import MATCH_THRESHOLD
 
 log = logging.getLogger("notice-board")
 
-XLSX_PATH = Path(__file__).parent / "jobs.xlsx"
+XLSX_PATH = ROOT_DIR / "jobs.xlsx"
 VALIDATION_ROWS = 2000
 MAX_TAB_LEN = 31
 INVALID_TAB_CHARS_RE = re.compile(r"[:\\/?*\[\]]")

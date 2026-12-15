@@ -1,4 +1,4 @@
-import nexus
+from notice_board import nexus
 
 
 RESUME = "2027 CS grad. Skills: Python, PyTorch, LLM, RAG, NLP, SQL, FastAPI backend."

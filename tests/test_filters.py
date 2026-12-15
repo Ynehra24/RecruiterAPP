@@ -1,4 +1,4 @@
-import filters
+from notice_board import filters
 
 
 def test_stage_a_senior_titles_rejected():
@@ -54,8 +54,25 @@ def test_stage_a_location(monkeypatch):
     assert filters.matches("Software Engineer", "Bengaluru, India")
     assert not filters.matches("Software Engineer", "US, California")
     assert not filters.matches("Software Engineer", "Pittsburgh, PA")
-    assert not filters.matches("Software Engineer", "London, UK")
     assert not filters.matches("Software Engineer", None)
+
+    # Europe / Scandinavia enabled by default
+    for eu_loc in [
+        "Stockholm, Sweden",
+        "SE, Stockholm",
+        "Copenhagen, Denmark",
+        "Oslo, Norway",
+        "Helsinki, Finland",
+        "London, UK",
+        "Berlin, Germany",
+        "Amsterdam, Netherlands",
+        "Remote - Europe",
+    ]:
+        assert filters.matches("Software Engineer", eu_loc), f"Expected {eu_loc} to pass"
+
+    monkeypatch.setattr(filters, "INCLUDE_EUROPE_ROLES", False)
+    assert not filters.matches("Software Engineer", "London, UK")
+    assert not filters.matches("Software Engineer", "Stockholm, Sweden")
 
     monkeypatch.setattr(filters, "INCLUDE_US_ROLES", True)
     assert filters.matches("Software Engineer", "US, California")

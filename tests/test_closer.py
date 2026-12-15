@@ -1,8 +1,7 @@
 import sqlite3
 from types import SimpleNamespace
 
-import closer
-import store
+from notice_board import closer, store
 
 
 def _temp_conn():

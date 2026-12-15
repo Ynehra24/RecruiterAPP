@@ -2,7 +2,7 @@ import json
 import sqlite3
 import threading
 
-import matcher
+from notice_board import matcher
 
 
 def test_parallel_scoring_writes_each_result_once(monkeypatch):

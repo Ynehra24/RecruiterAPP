@@ -4,7 +4,7 @@ import time
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
-from settings import NVIDIA_API_KEY, NVIDIA_MODEL
+from notice_board.settings import NVIDIA_API_KEY, NVIDIA_MODEL
 
 log = logging.getLogger("notice-board")
 

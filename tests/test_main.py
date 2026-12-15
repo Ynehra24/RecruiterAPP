@@ -1,8 +1,7 @@
 import sqlite3
 import threading
 
-import main
-import store
+from notice_board import main, store
 
 
 def test_parallel_company_fetch_uses_thread_per_company(monkeypatch, tmp_path):

@@ -10,7 +10,7 @@ Stage A (deterministic):
 import html
 import re
 
-from settings import INCLUDE_US_ROLES
+from notice_board.settings import INCLUDE_EUROPE_ROLES, INCLUDE_US_ROLES
 
 INCLUDE_TITLE = re.compile(
     r"\b(machine learning|ml engineer|ml scientist|ml|applied scientist|research scientist|"
@@ -68,10 +68,17 @@ EXPERIENCE_CONTEXT_RE = re.compile(
 
 IN_COUNTRY_CODES = {"IN"}
 US_COUNTRY_CODES = {"US"}
+EUROPE_COUNTRY_CODES = {
+    # Scandinavia / Nordics (primary)
+    "SE", "DK", "NO", "FI", "IS",
+    # Broader Europe
+    "DE", "NL", "GB", "UK", "IE", "FR", "CH", "PL", "ES", "EE",
+    "AT", "BE", "PT", "IT", "CZ", "LU", "EU", "EMEA",
+}
 
 IN_LOCATION_KEYWORDS = re.compile(
     r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|chennai|"
-    r"gurugram|gurgaon|noida|delhi|kolkata)\b",
+    r"gurugram|gurgaon|noida|delhi|kolkata|ahmedabad|kochi|jaipur|chandigarh|indore)\b",
     re.IGNORECASE,
 )
 
@@ -83,6 +90,27 @@ US_LOCATION_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+EUROPE_LOCATION_KEYWORDS = re.compile(
+    r"\b(?:sweden|stockholm|gothenburg|göteborg|malmö|malmo|lund|uppsala|linköping|linkoping|"
+    r"denmark|copenhagen|københavn|aarhus|odense|"
+    r"norway|oslo|bergen|trondheim|stavanger|"
+    r"finland|helsinki|espoo|tampere|oulu|turku|"
+    r"iceland|reykjavik|reykjavík|"
+    r"scandinavia|nordic|nordics|"
+    r"europe|emea|european union|"
+    r"germany|berlin|munich|münchen|hamburg|frankfurt|stuttgart|karlsruhe|"
+    r"netherlands|amsterdam|rotterdam|utrecht|eindhoven|delft|"
+    r"united kingdom|london|cambridge|oxford|manchester|edinburgh|bristol|"
+    r"ireland|dublin|cork|galway|"
+    r"france|paris|lyon|grenoble|toulouse|"
+    r"switzerland|zurich|zürich|geneva|basel|lausanne|"
+    r"poland|warsaw|krakow|kraków|wroclaw|wrocław|gdansk|gdańsk|"
+    r"spain|madrid|barcelona|estonia|tallinn|"
+    r"austria|vienna|belgium|brussels|portugal|lisbon|porto|"
+    r"czechia|czech republic|prague|italy|milan|rome|luxembourg)\b",
+    re.IGNORECASE,
+)
+
 
 def location_ok(location: str | None) -> bool:
     if not location:
@@ -90,6 +118,9 @@ def location_ok(location: str | None) -> bool:
     first_part = location.split(",")[0].strip().upper()
     if first_part in IN_COUNTRY_CODES or IN_LOCATION_KEYWORDS.search(location):
         return True
+    if INCLUDE_EUROPE_ROLES:
+        if first_part in EUROPE_COUNTRY_CODES or EUROPE_LOCATION_KEYWORDS.search(location):
+            return True
     if INCLUDE_US_ROLES:
         if first_part in US_COUNTRY_CODES or US_LOCATION_KEYWORDS.search(location):
             return True

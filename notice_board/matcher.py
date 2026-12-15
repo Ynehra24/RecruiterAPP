@@ -4,10 +4,16 @@ import json
 import logging
 import time
 
-from llm import LLMError, chat_text, usage
-import nexus
-from resume import ResumeError, load_resume
-from settings import MATCH_THRESHOLD, MAX_MATCHES_PER_CYCLE, MODEL_DELAY, NEXUS_MIN_SCORE, SCORE_WORKERS
+from notice_board import nexus
+from notice_board.llm import LLMError, chat_text, usage
+from notice_board.resume import ResumeError, load_resume
+from notice_board.settings import (
+    MATCH_THRESHOLD,
+    MAX_MATCHES_PER_CYCLE,
+    MODEL_DELAY,
+    NEXUS_MIN_SCORE,
+    SCORE_WORKERS,
+)
 
 log = logging.getLogger("notice-board")
 
@@ -16,7 +22,7 @@ DESC_LIMIT = 6000
 SYSTEM_PROMPT = """You are a strict technical recruiter. You compare one candidate's resume (a student graduating in 2027) with one job posting.
 
 Rules:
-- Determine eligibility first: eligible=true ONLY if the role is realistically open to a student graduating in 2027 (new grad, intern, or up to about 1 year of experience) based in India.
+- Determine eligibility first: eligible=true ONLY if the role is realistically open to a student graduating in 2027 (new grad, intern, or up to about 1 year of experience) based in India or Europe/Scandinavia (or open to visa sponsorship).
 - Mark eligible=false for any role needing more than ~1 year of experience, requiring US citizenship / permanent residency / security clearance / no visa sponsorship, or needing a core skill the resume clearly lacks in a way that makes the role unrealistic. Be strict: the user wants only good-fit roles.
 - Score fit_score (0-100) on skills, domain, and seniority. Do not reward generic buzzwords. A score of 90+ should be rare, reserved for near-perfect fits.
 - Use only facts stated in the resume. Never invent experience, skills, or credentials.

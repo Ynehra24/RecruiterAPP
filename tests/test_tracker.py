@@ -3,11 +3,7 @@ import sqlite3
 
 from openpyxl import load_workbook
 
-import closer
-import hackathons
-import matcher
-import store
-import tracker
+from notice_board import closer, hackathons, matcher, store, tracker
 
 
 def _temp_conn():

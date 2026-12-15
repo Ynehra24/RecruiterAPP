@@ -3,9 +3,10 @@ import io
 import json
 from pathlib import Path
 
-from settings import RESUME_PATH
+from notice_board import ROOT_DIR
+from notice_board.settings import RESUME_PATH
 
-CACHE_PATH = Path(__file__).parent / "resume_cache.json"
+CACHE_PATH = ROOT_DIR / "resume_cache.json"
 
 
 class ResumeError(Exception):

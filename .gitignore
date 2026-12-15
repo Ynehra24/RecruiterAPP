@@ -1,9 +1,12 @@
-__pycache__
+__pycache__/
+**/__pycache__/
+*.py[cod]
 .venv
-.env
 .venv/
+.env
 *.db
 *.bak
+*.tmp
 *.xlsx
 logs/
 .pytest_cache/

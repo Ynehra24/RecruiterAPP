@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-DB = Path(__file__).parent / "jobs.db"
+DB = Path(__file__).resolve().parent.parent / "jobs.db"
 PER_COMPANY = 2
 CLOSED_PHRASES = re.compile(
     r"no longer (accepting|available|open)|position (has been|is) (filled|closed)|"
